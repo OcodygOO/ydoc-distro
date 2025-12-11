@@ -1,0 +1,43 @@
+name: Release
+
+on:
+  release:
+    types: [created]
+  workflow_dispatch: {}
+
+jobs:
+  sign-and-upload:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build Docker image
+        run: docker build -t yocto-proto .
+      - name: Run full Yocto build (optional long job)
+        run: |
+          docker run --rm -v "${{ github.workspace }}":/home/builder/yocto -w /home/builder/yocto yocto-proto bash -lc "bash ./scripts/setup-yocto.sh && ./scripts/build-yocto.sh"
+      - name: Prepare release payload
+        run: |
+          # gather iso artifacts if present
+          mkdir -p release-artifacts || true
+          cp build/tmp/deploy/images/*/*.iso release-artifacts/ 2>/dev/null || true
+          tar czf release-artifacts.tgz release-artifacts || true
+      - name: Import GPG key
+        if: ${{ secrets.GPG_PRIVATE_KEY != '' }}
+        env:
+          GPG_PRIVATE_KEY: ${{ secrets.GPG_PRIVATE_KEY }}
+          GPG_PASSPHRASE: ${{ secrets.GPG_PASSPHRASE }}
+        run: |
+          echo "$GPG_PRIVATE_KEY" | gpg --batch --import
+      - name: Sign artifacts
+        env:
+          GPG_KEY_ID: ${{ secrets.GPG_KEY_ID }}
+        run: |
+          if [ -f release-artifacts.tgz ]; then
+            gpg --output release-artifacts.tgz.sig --detach-sign --local-user "$GPG_KEY_ID" release-artifacts.tgz || true
+          fi
+      - name: Upload to release
+        uses: softprops/action-gh-release@v1
+        with:
+          files: release-artifacts.tgz,release-artifacts.tgz.sig
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

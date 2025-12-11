@@ -1,0 +1,167 @@
+#!/usr/bin/env python3
+"""
+Very small prototype package manager named 'bin'
+Usage: bin install <url|pkgname> - downloads a tarball or uses a local file
+       bin list
+       bin remove <pkgname>
+This is a minimal proof-of-concept to be replaced by a full implementation.
+"""
+
+import sys
+import tarfile
+import os
+import urllib.request
+from pathlib import Path
+
+REPO_DIR = Path(os.environ.get('BIN_REPO_DIR', '/var/lib/bin'))
+BIN_DIR = Path(os.environ.get('BIN_BIN_DIR', '/usr/local/bin'))
+REPO_DIR.mkdir(parents=True, exist_ok=True)
+
+
+def _install_from_file(path, repo_url=None, verify=True):
+    print(f"Installing from file {path}")
+    # read metadata if present
+    md = {}
+    with tarfile.open(path) as tf:
+        try:
+            mf = tf.extractfile('metadata.json')
+            if mf:
+                md = json.load(mf)
+        except KeyError:
+            md = {}
+
+    # handle dependencies (simple: expects filenames listed in 'depends')
+    for dep in md.get('depends', []):
+        depname = dep
+        if not (REPO_DIR / depname).exists():
+            if repo_url:
+                print(f"Fetching dependency {depname} from {repo_url}")
+                _install_from_url(repo_url.rstrip('/') + '/' + depname, verify=verify, repo_url=repo_url)
+            else:
+                print(f"Missing dependency {depname} and no repo URL provided")
+                sys.exit(4)
+
+    # finally extract package
+    with tarfile.open(path) as tf:
+        tf.extractall(path=str(REPO_DIR))
+    print('Installed package to', REPO_DIR)
+
+
+def _install_from_url(url, verify=True, repo_url=None):
+    print(f"Downloading {url}")
+    tmp = '/tmp/bin-pkg.tar'
+    urllib.request.urlretrieve(url, tmp)
+
+    # signature verification: look for <url>.sig
+    sigurl = url + '.sig'
+    sigtmp = '/tmp/bin-pkg.tar.sig'
+    try:
+        urllib.request.urlretrieve(sigurl, sigtmp)
+        sig_present = True
+    except Exception:
+        sig_present = False
+
+    if sig_present and verify:
+        gpg_key = os.environ.get('BIN_GPG_KEY')
+        gpg_home = os.environ.get('BIN_GNUPGHOME')
+        cmd = ['gpg', '--batch', '--status-fd', '1']
+        if gpg_home:
+            cmd += ['--homedir', gpg_home]
+        cmd += ['--verify', sigtmp, tmp]
+        import subprocess
+        try:
+            subprocess.check_call(cmd)
+            print('Signature verified')
+        except subprocess.CalledProcessError:
+            print('Signature verification failed')
+            sys.exit(3)
+
+    _install_from_file(tmp)
+
+
+def _remove(name):
+    target = REPO_DIR / name
+    if target.exists():
+        if target.is_dir():
+            import shutil
+            shutil.rmtree(target)
+            print('Removed', name)
+        else:
+            target.unlink()
+            print('Removed file', name)
+    else:
+        print('Package not found:', name)
+
+
+if __name__ == '__main__':
+    if len(sys.argv) < 2:
+        print('usage: bin <command> [args]')
+        sys.exit(1)
+    cmd = sys.argv[1]
+    if cmd == 'install' and len(sys.argv) >= 2:
+        arg = sys.argv[2]
+        repo_url = os.environ.get('BIN_REPO_URL')
+        # install by URL
+        if arg.startswith('http://') or arg.startswith('https://'):
+            _install_from_url(arg, repo_url=repo_url)
+        # install by local file path
+        elif os.path.exists(arg):
+            _install_from_file(arg, repo_url=repo_url)
+        else:
+            # try to resolve package name via index.json
+            if repo_url:
+                idx_url = repo_url.rstrip('/') + '/index.json'
+                print('Fetching index', idx_url)
+                try:
+                    idxtmp = '/tmp/bin-index.json'
+                    urllib.request.urlretrieve(idx_url, idxtmp)
+                    # verify index signature if present
+                    sigurl = idx_url + '.sig'
+                    sigtmp = '/tmp/bin-index.json.sig'
+                    try:
+                        urllib.request.urlretrieve(sigurl, sigtmp)
+                        sig_present = True
+                    except Exception:
+                        sig_present = False
+
+                    if sig_present:
+                        gpg_home = os.environ.get('BIN_GNUPGHOME')
+                        cmd = ['gpg', '--batch', '--status-fd', '1']
+                        if gpg_home:
+                            cmd += ['--homedir', gpg_home]
+                        cmd += ['--verify', sigtmp, idxtmp]
+                        import subprocess
+                        try:
+                            subprocess.check_call(cmd)
+                            print('Index signature verified')
+                        except subprocess.CalledProcessError:
+                            print('Index signature verification failed')
+                            sys.exit(3)
+
+                    import json
+                    idx = json.load(open(idxtmp))
+                    # find package matching name (prefix match)
+                    match = None
+                    for p in idx.get('packages', []):
+                        if p['file'].startswith(arg + '-') or p['file'] == arg or p['file'].startswith(arg + '.tar'):
+                            match = p['file']
+                            break
+                    if match:
+                        pkg_url = repo_url.rstrip('/') + '/' + match
+                        _install_from_url(pkg_url, repo_url=repo_url)
+                    else:
+                        print('Package not found in index:', arg)
+                        sys.exit(4)
+                except Exception as e:
+                    print('Failed to fetch index:', e)
+                    sys.exit(2)
+            else:
+                print('unsupported install source and no BIN_REPO_URL set')
+                sys.exit(2)
+    elif cmd == 'list':
+        print('\n'.join([p.name for p in REPO_DIR.iterdir() if p.is_dir()]))
+    elif cmd == 'remove' and len(sys.argv) >= 3:
+        _remove(sys.argv[2])
+    else:
+        print('unsupported in prototype')
+        sys.exit(2)
