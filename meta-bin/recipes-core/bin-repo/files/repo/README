@@ -1,0 +1,7 @@
+Example local repository for `bin`. Contains sample package tarballs and index.json.
+
+{
+  "packages": [
+    { "file": "samplepkg-0.1.tar", "sha256": null, "sig": null }
+  ]
+}

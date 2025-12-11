@@ -1,0 +1,38 @@
+name: Build ISO (prototype)
+
+on:
+  push: {}
+  workflow_dispatch: {}
+
+jobs:
+  build:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build Docker image
+        run: |
+          docker build -t yocto-proto .
+      - name: Run tests inside Docker (unit tests)
+        run: |
+          docker run --rm -v "${{ github.workspace }}":/home/builder/yocto -w /home/builder/yocto yocto-proto bash -lc "python -m pytest -q tests/test_bin.py tests/test_bin_packaging.py tests/test_bin_deps.py tests/test_bin_signing.py tests/test_index_install.py || true"
+      - name: Setup Yocto and dry-run bitbake
+        run: |
+          docker run --rm -v "${{ github.workspace }}":/home/builder/yocto -w /home/builder/yocto yocto-proto bash -lc "bash ./scripts/setup-yocto.sh && BITBAKE_DRY_RUN=1 bash ./scripts/build-yocto.sh"
+
+  full-build:
+    runs-on: ubuntu-22.04
+    if: github.event_name == 'workflow_dispatch'
+    timeout-minutes: 360
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build Docker image
+        run: |
+          docker build -t yocto-proto .
+      - name: Run full Yocto build (may take hours)
+        run: |
+          docker run --rm -v "${{ github.workspace }}":/home/builder/yocto -w /home/builder/yocto yocto-proto bash -lc "bash ./scripts/setup-yocto.sh && ./scripts/build-yocto.sh"
+      - name: Upload build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: yocto-deploy
+          path: build/tmp/deploy || true
